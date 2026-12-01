@@ -5,7 +5,7 @@
 ## 1. Hardware Overview
 
 * **Processor Architecture:** [Octa-core RISC-V 64GCV (4xC920 @ 1.9GHz + 4xC908 @ 1.9GHz)](https://developer.zhcomputing.com/en/docs/A210/A210_Datasheet/) with ratified RISC-V Vector 1.0 (`RVV 1.0`). *(Does not meet the full RVA23 profile.)*
-* **Memory & Storage:** Datasheet supports up to 16 GB LPDDR4/LPDDR4X. Deployed OSU-OSL units are provisioned with **8 GB LPDDR4X** and **64 GB eMMC** (plus an M.2 B-Key SATA `2242` slot for local storage expansion on container-runner nodes).
+* **Memory & Storage:** Datasheet supports up to 16 GB LPDDR4/LPDDR4X. Deployed OSU-OSL units are provisioned with **8 GB LPDDR4X** and **64 GB eMMC** (plus an M.2 B-Key SATA slot for local storage expansion on container-runner nodes).
 * **Onboarding Track:** **Embedded / SBC Track (Labgrid)**.
 * **Current Stage:** **Stage 1 (Isolated Bring-up Bench)**, progressing toward Stage 2 Pilot Pool (with automated Yocto and Android 17 nightly hardware CI already running on bench units).
 
@@ -25,10 +25,11 @@ For the Alibaba Zhihe A210, low-level firmware, bootloader, Linux kernel, and OS
 * **Yocto `meta-riscv` Machine Support:** [https://github.com/riscv/meta-riscv/blob/master/docs/zhihe-a210.md](https://github.com/riscv/meta-riscv/blob/master/docs/zhihe-a210.md) (`MACHINE = "zhihe-a210"`)
 
 ### OSU-OSL Mirrors & Shelf Bring-Up Docs
+* **Linux Kernel:** [https://git.osuosl.org/osuosl/zhihe-a210-kernel](https://git.osuosl.org/osuosl/zhihe-a210-kernel)
 * **OpenSBI:** [https://git.osuosl.org/osuosl/zhihe-a210-opensbi](https://git.osuosl.org/osuosl/zhihe-a210-opensbi)
 * **U-Boot:** [https://git.osuosl.org/osuosl/zhihe-a210-u-boot](https://git.osuosl.org/osuosl/zhihe-a210-u-boot)
 * **Buildroot:** [https://git.osuosl.org/osuosl/zhihe-a210-buildroot](https://git.osuosl.org/osuosl/zhihe-a210-buildroot)
-* **Linux Kernel & Onboarding Docs:** [https://git.osuosl.org/osuosl/a210-linux](https://git.osuosl.org/osuosl/a210-linux) ([`docs/`](https://git.osuosl.org/osuosl/a210-linux/-/tree/main/docs?ref_type=heads))
+* **Shelf Bring-Up, Installer & Onboarding Docs:** [https://git.osuosl.org/osuosl/a210-linux](https://git.osuosl.org/osuosl/a210-linux) ([`docs/`](https://git.osuosl.org/osuosl/a210-linux/-/tree/main/docs?ref_type=heads))
 
 ---
 
