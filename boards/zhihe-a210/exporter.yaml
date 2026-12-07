@@ -1,13 +1,15 @@
-# Reference Labgrid exporter configuration for the Zhihe A210 pools
-# (`pool=a210-aosp` and `pool=a210-yocto`) on the OSU-OSL Labgrid exporter
+# Reference Labgrid exporter configuration for the five pilot Zhihe A210 bench
+# boards (a210-board-01 through a210-board-05) on the OSU-OSL Labgrid exporter
 # (/etc/labgrid/exporter.yaml).
 #
 # Tag boards on the coordinator via:
 #   labgrid-client -p a210-board-01 set-tags arch=riscv64 board=zhihe-a210 model=zhihe-a210 os=android pool=a210-aosp adb_serial=A210B5D762F3
 #   labgrid-client -p a210-board-03 set-tags arch=riscv64 board=zhihe-a210 model=zhihe-a210 pool=a210-yocto
 #
-# Serial ports are matched by physical USB topology path (ID_PATH) rather than
-# /dev/ttyUSB* index so host USB re-enumeration never swaps boards.
+# Bench UART bridges lack unique USB serial numbers (CP2102 adapters share 0001
+# and CH340 adapters have none), so serial ports are matched by physical USB
+# topology path (ID_PATH) rather than /dev/ttyUSB* index so host USB
+# re-enumeration never swaps boards.
 # USB-C Android ADB / USB Fastboot is matched by the board's unique USB serial
 # (ID_SERIAL_SHORT) paired with /etc/udev/rules.d/51-android-rise.rules
 # (ENV{adb_user}="yes", ATTR{power/control}="on").
@@ -23,6 +25,18 @@ a210-board-01:
     usb_product_id: "4ee7"
     match:
       ID_SERIAL_SHORT: A210B5D762F3
+  ssh:
+    cls: NetworkService
+    # Provisioned dynamically on the private CI VLAN by OSU-OSL DHCP
+    address: "<assigned-by-dhcp>"
+    username: root
+
+a210-board-02:
+  serial:
+    cls: USBSerialPort
+    match:
+      ID_PATH: pci-0000:00:1a.0-usb-0:1.2.4.1:1.0
+    speed: 115200
   ssh:
     cls: NetworkService
     # Provisioned dynamically on the private CI VLAN by OSU-OSL DHCP
@@ -46,3 +60,27 @@ a210-board-03:
   #   model: eth008
   #   host: "<shelf-eth008-relay-host>"
   #   index: 3
+
+a210-board-04:
+  serial:
+    cls: USBSerialPort
+    match:
+      ID_PATH: pci-0000:00:1a.0-usb-0:1.2.4.3:1.0
+    speed: 115200
+  ssh:
+    cls: NetworkService
+    # Provisioned dynamically on the private CI VLAN by OSU-OSL DHCP
+    address: "<assigned-by-dhcp>"
+    username: root
+
+a210-board-05:
+  serial:
+    cls: USBSerialPort
+    match:
+      ID_PATH: pci-0000:00:1a.0-usb-0:1.2.4.4:1.0
+    speed: 115200
+  ssh:
+    cls: NetworkService
+    # Provisioned dynamically on the private CI VLAN by OSU-OSL DHCP
+    address: "<assigned-by-dhcp>"
+    username: root
