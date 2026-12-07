@@ -19,12 +19,13 @@ The core mission of the **RISC-V Developer Cloud** is to **democratize access to
 
 ## 2. Current Rollout Status
 
-* **Deployment Location:** Physical hardware is hosted and co-located at the **Oregon State University** (NORAM/USA), **Scaleway** (EMEA/France), and **SOPIC** (APAC/China).
-* **Current Phase:** **Phase 1 (Labgrid Pilot MVP)**.
-* **Active Hardware Cluster:** The pilot is built around an initial allocation of 20 **Alibaba Zhihe A210** boards donated by Alibaba.
-* **Active Focus Areas:**
-  * Configuring U-Boot TFTP boot and DHCP network boot pipelines.
-  * Integrating GitHub Actions self-hosted runners (`board-farm-controller`) for automated PR validation.
+* **Hosting Partners:** **Oregon State University Open Source Lab (OSU-OSL)** (North America) and **Scaleway** (Europe).
+* **Current Phase:** **Phase 1 (Labgrid Pilot MVP)** with five bench Zhihe A210 boards online in automated CI and Shelf 1 (10 boards) assembly underway at OSU-OSL.
+* **Hardware Fleet:** **100 Alibaba Zhihe A210** boards donated by Alibaba (20 initial pilot units plus 80 factory-modified units with auto-power-on straps), with RVA23 platforms such as the SpacemiT K3 planned next.
+* **Live Capabilities:**
+  * Nightly Yocto (`riscv/meta-riscv`) U-Boot TFTP netboot CI and Android 17 `fastboot udp` flash and boot CI over Labgrid and GitHub Actions.
+  * Live board status, Labgrid reservations, and telemetry on the public [Developer Cloud Hub](https://riseproject-dev.github.io/developer-cloud/hub/static/).
+  * Hardware-backed GitHub Actions runner pool integration (`riseproject-dev/riscv-runner`).
 
 ---
 
