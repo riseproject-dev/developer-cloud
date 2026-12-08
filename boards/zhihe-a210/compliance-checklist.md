@@ -75,7 +75,7 @@ This checklist tracks compliance of the Alibaba Zhihe A210 against the [RISC-V D
 
 ### RISC-V Architecture Checklist
 * [ ] **ISA Extension Validation:** Accurate Device Tree (`riscv,isa-extensions`) advertisement without false-positive `SIGILL` faults, verified via `riscv_hwprobe` and `/proc/cpuinfo`.
-  * *Basic `RV64GCV` boot verified on the Yocto (`v7.2.12-a210`) and Android kernels; formal `riscv_hwprobe` (noting heterogeneous C920/C908 cluster `EINVAL` behavior) and Device Tree false-positive audit plus mainline `kselftest` validation pending.*
+  * *Basic `RV64GCV` boot verified on the Yocto (`v7.2.12-a210`) and Android kernels; formal `riscv_hwprobe` (noting heterogeneous C920/C908 clusters return `-1` for differing arch/impl IDs) and Device Tree false-positive audit plus mainline `kselftest` validation pending.*
 
 ---
 
