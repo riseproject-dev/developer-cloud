@@ -65,7 +65,7 @@
 
           <div class="px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700/60 text-xs flex items-center space-x-2">
             <i class="fa-solid fa-circle-check text-emerald-400"></i>
-            <span class="text-slate-200 font-semibold">{{ onlineCount }} / {{ boards.length }}</span>
+            <span class="text-slate-200 font-semibold">{{ onlineCount }} / {{ liveCount }}</span>
             <span class="text-slate-400">Online</span>
           </div>
 
@@ -85,7 +85,7 @@
         <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
           <div>
             <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Cluster Nodes</div>
-            <div class="text-2xl font-bold text-white mt-1">{{ boards.length || 5 }} <span class="text-sm font-normal text-slate-400">Zhihe A210</span></div>
+            <div class="text-2xl font-bold text-white mt-1">{{ boards.length }} <span class="text-sm font-normal text-slate-400">{{ boards.length === 1 ? 'board' : 'boards' }}</span></div>
           </div>
           <div class="w-10 h-10 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300">
             <i class="fa-solid fa-cubes text-lg"></i>
@@ -193,6 +193,14 @@
             <span class="text-slate-400 font-mono">
               Showing <strong class="text-slate-200">{{ filteredBoards.length }}</strong> of {{ boards.length }}
             </span>
+            <label class="flex items-center space-x-1.5 text-slate-400">
+              <span>Group by</span>
+              <select v-model="groupBy" class="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200">
+                <option value="location">Location</option>
+                <option value="pool">Pool</option>
+                <option value="none">None</option>
+              </select>
+            </label>
             <button
               v-if="hasActiveFilters"
               @click="clearFilters"
@@ -202,6 +210,19 @@
               <span>Clear</span>
             </button>
           </div>
+        </div>
+      </div>
+
+      <!-- Stale or Incomplete Hub Warning Banner -->
+      <div v-if="hubWarnings.length > 0" class="bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-2.5 text-xs text-rose-200 space-y-1">
+        <div v-for="w in hubWarnings" :key="w.id" class="flex items-start gap-2">
+          <i class="fa-solid fa-triangle-exclamation text-rose-400 mt-0.5"></i>
+          <span>
+            <strong class="font-semibold text-white">{{ w.label }}</strong>:
+            <template v-if="w.stale && w.incomplete">no update since {{ formatClock(w.since) }}, and the last snapshot is incomplete (some boards may be missing).</template>
+            <template v-else-if="w.stale">no update since {{ formatClock(w.since) }} (showing its last report).</template>
+            <template v-else>snapshot is incomplete (a cached chunk was dropped; the next push will restore it).</template>
+          </span>
         </div>
       </div>
 
@@ -216,9 +237,18 @@
         </button>
       </div>
 
-      <!-- Boards Cards Grid -->
+      <!-- Boards Cards Grid, one section per group (location, pool, or a single section) -->
+      <div v-for="g in boardGroups" :key="g.key" class="space-y-3">
+      <div v-if="groupBy !== 'none'" class="flex flex-wrap items-baseline gap-x-3 gap-y-1 pt-1">
+        <h2 class="text-sm font-semibold text-slate-200 tracking-tight">
+          <i class="fa-solid mr-1.5 text-rose-400" :class="groupBy === 'pool' ? 'fa-layer-group' : 'fa-location-dot'"></i>{{ g.title }}
+        </h2>
+        <span v-if="g.live > 0" class="text-xs text-slate-400 font-mono">{{ g.online }} / {{ g.live }} online</span>
+        <span v-if="g.records > 0" class="text-xs text-slate-400" title="These boards were checked by hand while being assembled. The Hub does not poll them, so they have no live status.">{{ g.recordsPassed }} of {{ g.records }} passed the last manual check (not polled)</span>
+        <span v-if="g.bringupLive > 0" class="text-xs text-amber-300/90">{{ g.bringupLive }} in bring-up (may go on and off)</span>
+      </div>
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        <div v-for="b in filteredBoards" :key="b.name"
+        <div v-for="b in g.boards" :key="(b.hub || '') + '/' + b.name"
              class="bg-slate-900 border rounded-2xl p-5 flex flex-col justify-between transition-all duration-200 hover:shadow-xl hover:border-slate-700"
              :class="b.is_k8s_worker ? 'border-purple-500/40 shadow-purple-500/5' : (b.os_info?.os_type === 'android' ? 'border-lime-500/40 shadow-lime-500/5' : 'border-slate-800')">
 
@@ -228,22 +258,35 @@
               <div>
                 <div class="flex items-center space-x-2">
                   <h3 class="text-lg font-bold text-white tracking-tight">{{ b.name }}</h3>
-                  <span class="px-2 py-0.5 text-xs font-semibold rounded bg-slate-800 text-slate-300 font-mono">{{ b.short_name }}</span>
+                  <span v-if="b.short_name && b.short_name !== b.name" class="px-2 py-0.5 text-xs font-semibold rounded bg-slate-800 text-slate-300 font-mono">{{ b.short_name }}</span>
                 </div>
                 <div class="flex items-center space-x-3 text-xs text-slate-400 mt-1 font-mono">
                   <span v-if="b.os_info?.os_type === 'android' && b.os_info?.probe_method === 'serial'">
                     <i class="fa-brands fa-android mr-1 text-lime-400"></i>UART Console
                   </span>
-                  <span v-else>
+                  <span v-else-if="b.ip_address">
                     <i class="fa-solid fa-network-wired mr-1 text-slate-500"></i>{{ b.ip_address }}
                   </span>
-                  <span><i class="fa-solid fa-terminal mr-1 text-slate-500"></i>{{ b.serial_port }}</span>
+                  <span v-if="b.serial_port"><i class="fa-solid fa-terminal mr-1 text-slate-500"></i>{{ b.serial_port }}</span>
+                  <span v-if="b.slot && b.shelf && b.shelf !== 'bench'"><i class="fa-solid fa-table-cells mr-1 text-slate-500"></i>slot {{ b.slot }}</span>
                 </div>
               </div>
 
               <!-- Status Badge -->
               <div>
-                <span v-if="!b.is_online" class="px-2.5 py-1 text-xs font-bold rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                <span v-if="isRecordOnly(b) && b.tests?.last_result === 'passed'" class="px-2.5 py-1 text-xs font-bold rounded-full bg-sky-500/10 text-sky-300 border border-sky-500/20" title="Passed its last manual check. The Hub does not poll this board, so there is no live status.">
+                  <i class="fa-solid fa-clipboard-check mr-1"></i>Checked &middot; passed
+                </span>
+                <span v-else-if="isRecordOnly(b) && b.tests?.total" class="px-2.5 py-1 text-xs font-bold rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20" title="Failed its last manual check. The Hub does not poll this board, so there is no live status.">
+                  <i class="fa-solid fa-clipboard-question mr-1"></i>Checked &middot; failed
+                </span>
+                <span v-else-if="isRecordOnly(b)" class="px-2.5 py-1 text-xs font-bold rounded-full bg-slate-700/40 text-slate-300 border border-slate-600/40" title="The Hub does not poll this board at the moment">
+                  <i class="fa-solid fa-pause mr-1"></i>Not polled
+                </span>
+                <span v-else-if="!b.is_online && b.stage === 'bringup'" class="px-2.5 py-1 text-xs font-bold rounded-full bg-slate-700/40 text-slate-300 border border-slate-600/40" title="This board is still being assembled or tested and may be switched off">
+                  <i class="fa-solid fa-screwdriver-wrench mr-1"></i>Off (bring-up)
+                </span>
+                <span v-else-if="!b.is_online" class="px-2.5 py-1 text-xs font-bold rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20">
                   <i class="fa-solid fa-circle-xmark mr-1"></i>Offline
                 </span>
                 <span v-else-if="b.status === 'acquired'" class="px-2.5 py-1 text-xs font-bold rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
@@ -317,19 +360,28 @@
               <span class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50">
                 <i class="fa-solid fa-location-dot mr-1 text-rose-400"></i>{{ b.location || 'osuosl-milne' }}
               </span>
-              <span class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50">
+              <span v-if="b.stage === 'bringup'" class="px-2 py-0.5 text-[11px] rounded bg-amber-500/10 text-amber-300 border border-amber-500/30" title="Still being assembled or tested; not in service yet">
+                <i class="fa-solid fa-screwdriver-wrench mr-1"></i>Bring-up
+              </span>
+              <span v-else-if="b.stage === 'retired'" class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-400 border border-slate-700/50">
+                <i class="fa-solid fa-box-archive mr-1"></i>Retired
+              </span>
+              <span v-if="b.ram_total_mb > 0" class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50">
                 <i class="fa-solid fa-memory mr-1 text-indigo-400"></i>{{ b.ram_total_mb > 5000 ? '8 GB' : '4 GB' }} LPDDR4x
               </span>
-              <span class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50">
+              <span v-if="b.disk_total_gb > 0" class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50">
                 <i class="fa-solid fa-hard-drive mr-1 text-emerald-400"></i>{{ b.disk_total_gb > 40 ? '64 GB' : '32 GB' }} eMMC
               </span>
-              <span class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50">
+              <span v-if="b.watched" class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50" title="An operator asked the Hub to poll this board while it is being assembled">
+                <i class="fa-solid fa-eye mr-1 text-sky-400"></i>Watched
+              </span>
+              <span v-if="!isRecordOnly(b)" class="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 border border-slate-700/50">
                 <i class="fa-solid fa-chart-line mr-1 text-teal-400"></i>LFX Telemetry
               </span>
             </div>
 
-            <!-- Telemetry Metrics -->
-            <div class="mt-5 space-y-3">
+            <!-- Telemetry Metrics (only for boards the Hub polls) -->
+            <div v-if="!isRecordOnly(b)" class="mt-5 space-y-3">
               <!-- CPU Load -->
               <div>
                 <div class="flex justify-between text-xs mb-1">
@@ -347,7 +399,8 @@
               <div>
                 <div class="flex justify-between text-xs mb-1">
                   <span class="text-slate-400">Memory Usage</span>
-                  <span class="font-mono text-slate-200">{{ b.ram_used_mb }} MB / {{ b.ram_total_mb || 3900 }} MB ({{ calcPct(b.ram_used_mb, b.ram_total_mb) }}%)</span>
+                  <span v-if="b.ram_total_mb > 0" class="font-mono text-slate-200">{{ b.ram_used_mb }} MB / {{ b.ram_total_mb }} MB ({{ calcPct(b.ram_used_mb, b.ram_total_mb) }}%)</span>
+                  <span v-else class="font-mono text-slate-500">no reading</span>
                 </div>
                 <div class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
                   <div class="bg-indigo-500 h-1.5 rounded-full transition-all duration-500" :style="{ width: calcPct(b.ram_used_mb, b.ram_total_mb) + '%' }"></div>
@@ -358,7 +411,8 @@
               <div>
                 <div class="flex justify-between text-xs mb-1">
                   <span class="text-slate-400">{{ b.os_info?.os_type === 'android' ? 'eMMC /data Storage' : 'eMMC Rootfs Storage' }}</span>
-                  <span class="font-mono text-slate-200">{{ b.disk_used_gb?.toFixed(1) }} GB / {{ b.disk_total_gb?.toFixed(1) }} GB ({{ calcPct(b.disk_used_gb, b.disk_total_gb) }}%)</span>
+                  <span v-if="b.disk_total_gb > 0" class="font-mono text-slate-200">{{ b.disk_used_gb?.toFixed(1) }} GB / {{ b.disk_total_gb?.toFixed(1) }} GB ({{ calcPct(b.disk_used_gb, b.disk_total_gb) }}%)</span>
+                  <span v-else class="font-mono text-slate-500">no reading</span>
                 </div>
                 <div class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
                   <div class="bg-emerald-500 h-1.5 rounded-full transition-all duration-500" :style="{ width: calcPct(b.disk_used_gb, b.disk_total_gb) + '%' }"></div>
@@ -369,26 +423,51 @@
 
           <!-- Card Footer (Uptime, Kernel, Cycles) -->
           <div class="mt-5 pt-4 border-t border-slate-800/80 space-y-2 text-xs">
-            <div class="flex items-center justify-between text-slate-400">
+            <div v-if="b.tests && b.tests.total" class="flex items-center justify-between text-slate-400">
+              <span :title="'Each manual check is one SSH login made by an operator. First check ' + formatSeen(b.tests.first_tested_at) + '. Last result: ' + (b.tests.last_detail || b.tests.last_result || '')"><i class="fa-solid fa-clipboard-check mr-1 text-slate-500"></i>Manual checks:</span>
+              <span class="font-mono text-[11px]" :class="b.tests.last_result === 'passed' ? 'text-slate-200' : 'text-amber-300'">
+                {{ b.tests.passed }} of {{ b.tests.total }} passed
+              </span>
+            </div>
+            <div v-if="b.tests && b.tests.total" class="flex items-center justify-between text-slate-400">
+              <span><i class="fa-solid fa-calendar-check mr-1 text-slate-500"></i>Last check:</span>
+              <span class="text-slate-300 font-mono text-[11px]">{{ formatSeen(b.tests.last_tested_at) }}</span>
+            </div>
+            <div v-if="isRecordOnly(b) && b.tests && b.tests.last_detail" class="flex items-center justify-between text-slate-400">
+              <span><i class="fa-solid fa-circle-info mr-1 text-slate-500"></i>Last result:</span>
+              <span class="text-slate-300 font-mono text-[11px] truncate max-w-[210px]" :title="b.tests.last_detail">{{ b.tests.last_detail }}</span>
+            </div>
+            <div v-if="!isRecordOnly(b)" class="flex items-center justify-between text-slate-400">
               <span><i class="fa-solid fa-clock mr-1 text-slate-500"></i>Uptime:</span>
               <span class="text-slate-300 font-mono">{{ formatUptime(b.uptime_seconds) }}</span>
             </div>
-            <div class="flex items-center justify-between text-slate-400">
+            <div v-if="!isRecordOnly(b)" class="flex items-center justify-between text-slate-400">
               <span v-if="b.os_info?.os_type === 'android'"><i class="fa-brands fa-android mr-1 text-lime-400"></i>OS / Kernel:</span>
               <span v-else><i class="fa-brands fa-linux mr-1 text-slate-500"></i>Kernel:</span>
               <span class="text-slate-200 font-mono text-[11px] truncate max-w-[210px]" :title="b.kernel_version">
-                {{ b.kernel_version || 'Linux 7.2.8' }}
+                {{ b.kernel_version || 'unknown' }}
               </span>
             </div>
-            <div class="flex items-center justify-between text-slate-400">
+            <div v-if="!isRecordOnly(b)" class="flex items-center justify-between text-slate-400">
               <span><i class="fa-solid fa-rotate mr-1 text-slate-500"></i>Boot Cycles:</span>
               <span class="font-mono text-cyan-400 font-semibold">
-                {{ b.lifetime_uboot_cycles || 1 }} <span class="text-slate-500 text-[10px]">lifetime</span>
+                {{ b.lifetime_uboot_cycles || 0 }} <span class="text-slate-500 text-[10px]">lifetime</span>
+              </span>
+            </div>
+            <div v-if="b.first_seen_at || b.last_seen_at" class="flex items-center justify-between text-slate-400">
+              <span title="First and most recent time this board answered the Hub (UTC)"><i class="fa-solid fa-seedling mr-1 text-slate-500"></i>First / last seen:</span>
+              <span class="text-slate-300 font-mono text-[11px]">{{ formatDay(b.first_seen_at) }} / {{ formatSeen(b.last_seen_at) }}</span>
+            </div>
+            <div v-if="b.checks && b.checks.total" class="flex items-center justify-between text-slate-400">
+              <span :title="'One check every 30 seconds while the Hub runs, counted since ' + (b.checks.since || 'the Hub started counting') + '. Checks made while a job held the board are counted as busy, not as down.'"><i class="fa-solid fa-heart-pulse mr-1 text-slate-500"></i>Checks answered:</span>
+              <span class="font-mono text-[11px]" :class="b.stage === 'service' ? 'text-slate-200' : 'text-slate-400'">
+                {{ b.checks.ok.toLocaleString() }} of {{ b.checks.total.toLocaleString() }}<span v-if="b.checks.busy"> ({{ b.checks.busy.toLocaleString() }} busy)</span><span v-if="b.stage === 'service' && answeredPct(b) !== null" class="text-emerald-400 font-semibold"> &middot; {{ answeredPct(b) }}% in {{ b.checks.recent_days }}d</span>
               </span>
             </div>
           </div>
 
         </div>
+      </div>
       </div>
 
       <!-- Events Log & Activity Timeline -->
@@ -470,6 +549,9 @@
     createApp({
       setup() {
         const boards = ref([]);
+        // One entry per Hub (location) that reports through the relay: when it
+        // last pushed and whether it has gone quiet.
+        const hubs = ref([]);
         const events = ref([]);
         const sseConnected = ref(false);
         const refreshing = ref(false);
@@ -479,6 +561,7 @@
         // Filter state (initialized from URL query parameters if present)
         const searchQuery = ref(initialParams.get("q") || "");
         const statusFilter = ref(initialParams.get("status") || "all");
+        const groupBy = ref(["location", "pool", "none"].includes(initialParams.get("group")) ? initialParams.get("group") : "location");
         const selectedTags = ref(
           (initialParams.get("tags") || "")
             .split(",")
@@ -504,6 +587,11 @@
             } else {
               params.delete("tags");
             }
+            if (groupBy.value !== "location") {
+              params.set("group", groupBy.value);
+            } else {
+              params.delete("group");
+            }
             const qs = params.toString();
             const nextUrl = window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash;
             window.history.replaceState(null, "", nextUrl);
@@ -512,10 +600,15 @@
           }
         };
 
-        watch([searchQuery, statusFilter, selectedTags], syncUrlParams, { deep: true });
+        watch([searchQuery, statusFilter, selectedTags, groupBy], syncUrlParams, { deep: true });
 
-        const onlineCount = computed(() => boards.value.filter(b => b.is_online).length);
-        const offlineCount = computed(() => boards.value.filter(b => !b.is_online).length);
+        // A board that was only checked by hand (`hub.py check`) is not polled:
+        // it has a test record but no live status, so it is neither online nor
+        // offline. Data from a Hub that does not report `listed` counts as live.
+        const isRecordOnly = (b) => b.listed === false && !b.watched;
+        const liveCount = computed(() => boards.value.filter(b => !isRecordOnly(b)).length);
+        const onlineCount = computed(() => boards.value.filter(b => b.is_online && !isRecordOnly(b)).length);
+        const offlineCount = computed(() => boards.value.filter(b => !b.is_online && !isRecordOnly(b)).length);
         const acquiredCount = computed(() => boards.value.filter(b => b.status === 'acquired').length);
         const idleCount = computed(() => boards.value.filter(b => b.is_online && b.status === 'idle').length);
         const androidCount = computed(() => boards.value.filter(b => b.os_info?.os_type === 'android').length);
@@ -620,9 +713,11 @@
           const osType = b.os_info?.os_type || (b.is_online ? 'linux debian' : '');
           const k8sTokens = b.is_k8s_worker ? ['k8s', 'kubernetes', 'flannel'] : [];
           const statusTokens = [
-            b.is_online ? 'online' : 'offline',
+            isRecordOnly(b) ? 'record not-polled' : (b.is_online ? 'online' : 'offline'),
             b.status || '',
             b.acquired_by || '',
+            b.watched ? 'watched' : '',
+            b.tests && b.tests.total ? 'checked tested ' + (b.tests.last_result || '') : '',
           ];
           return [
             b.name,
@@ -632,6 +727,11 @@
             b.soc,
             b.arch,
             b.location,
+            b.site,
+            b.area,
+            b.shelf,
+            b.stage === 'bringup' ? 'bring-up bringup' : (b.stage || ''),
+            b.hub,
             b.kernel_version,
             osType,
             b.os_info?.build_display || '',
@@ -653,8 +753,8 @@
             .filter(Boolean);
 
           return boards.value.filter((b) => {
-            if (statusFilter.value === 'online' && !b.is_online) return false;
-            if (statusFilter.value === 'offline' && b.is_online) return false;
+            if (statusFilter.value === 'online' && (!b.is_online || isRecordOnly(b))) return false;
+            if (statusFilter.value === 'offline' && (b.is_online || isRecordOnly(b))) return false;
             if (statusFilter.value === 'idle' && (!b.is_online || b.status !== 'idle')) return false;
             if (statusFilter.value === 'acquired' && b.status !== 'acquired') return false;
             if (statusFilter.value === 'android' && b.os_info?.os_type !== 'android') return false;
@@ -677,10 +777,124 @@
           });
         });
 
+        // Display names for the location levels the Hub reports (site / area / shelf).
+        const prettyWord = (text) => {
+          const words = String(text || "").replace(/[-_]+/g, " ").trim();
+          return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+        };
+        const shelfTitle = (shelf) => {
+          const m = /^s(\d+)$/.exec(shelf || "");
+          if (m) return "Shelf " + m[1];
+          return shelf === "bench" || shelf === "unassigned" ? "" : prettyWord(shelf);
+        };
+        const shelfOrder = (shelf) => {
+          const m = /^s(\d+)$/.exec(shelf || "");
+          if (shelf === "bench") return 0;
+          return m ? Number(m[1]) : 100000;
+        };
+        const groupOf = (b) => {
+          if (groupBy.value === "pool") {
+            const pool = (b.tags && b.tags.pool) || "";
+            return { key: "pool:" + pool, title: pool ? "Pool " + pool : "No pool assigned", order: [pool ? 0 : 1, pool] };
+          }
+          if (!b.site) {
+            // Data from a Hub that does not report site / area / shelf yet.
+            const where = b.location || "Boards";
+            return { key: "loc:" + where, title: where, order: [0, where] };
+          }
+          return {
+            key: ["loc", b.site, b.area, b.shelf].join(":"),
+            where: [String(b.site).toUpperCase(), prettyWord(b.area)].filter(Boolean),
+            shelf: b.shelf,
+            // Within a site: the office first, then the other areas; the bench before the shelves.
+            order: [b.site, b.area === "office" ? 0 : 1, b.area || "", shelfOrder(b.shelf)],
+          };
+        };
+        // What a location section shows: the bench is polled all the time; a
+        // shelf that is still being assembled shows test records (and live
+        // status only for boards an operator put on the watch list).
+        const sectionTitle = (g) => {
+          if (g.shelf === "bench") return "Bench (live)";
+          const shelf = shelfTitle(g.shelf);
+          if (!shelf) return "";
+          if (g.bringup === 0) return shelf;
+          return shelf + " assembly (" + (g.records > 0 || g.live === 0 ? "test records" : "live") + ")";
+        };
+        const compareOrder = (a, b) => {
+          for (let i = 0; i < Math.max(a.length, b.length); i++) {
+            if (a[i] === b[i]) continue;
+            if (typeof a[i] === "number" && typeof b[i] === "number") return a[i] - b[i];
+            return String(a[i]).localeCompare(String(b[i]), undefined, { numeric: true });
+          }
+          return 0;
+        };
+        const hubLabel = (h) => {
+          const where = [h.site && String(h.site).toUpperCase(), prettyWord(h.area)].filter(Boolean).join(" ");
+          return where || h.id || "Unknown hub";
+        };
+        const hubWarnings = computed(() =>
+          hubs.value
+            .filter((h) => h && (h.stale || h.complete === false))
+            .map((h) => ({
+              id: h.id || hubLabel(h),
+              label: hubLabel(h),
+              stale: !!h.stale,
+              incomplete: h.complete === false,
+              since: h.last_push_at || h.telemetry_updated_at || 0,
+            }))
+        );
+        const boardGroups = computed(() => {
+          if (groupBy.value === "none") {
+            const all = filteredBoards.value;
+            return all.length ? [{ key: "all", title: "", boards: all, live: 0, online: 0, bringup: 0, bringupLive: 0, records: 0, recordsPassed: 0 }] : [];
+          }
+          const groups = new Map();
+          for (const b of filteredBoards.value) {
+            const g = groupOf(b);
+            if (!groups.has(g.key)) {
+              groups.set(g.key, { ...g, boards: [], live: 0, online: 0, bringup: 0, bringupLive: 0, records: 0, recordsPassed: 0 });
+            }
+            const entry = groups.get(g.key);
+            entry.boards.push(b);
+            if (b.stage === "bringup") entry.bringup += 1;
+            if (isRecordOnly(b)) {
+              entry.records += 1;
+              if (b.tests && b.tests.last_result === "passed") entry.recordsPassed += 1;
+            } else {
+              entry.live += 1;
+              if (b.is_online) entry.online += 1;
+              if (b.stage === "bringup") entry.bringupLive += 1;
+            }
+          }
+          for (const g of groups.values()) {
+            if (g.where) g.title = g.where.concat(sectionTitle(g)).filter(Boolean).join(" \u00b7 ");
+          }
+          return Array.from(groups.values()).sort((a, b) => compareOrder(a.order, b.order));
+        });
+
+        // Share of the recent checks that the board answered, leaving out the
+        // checks made while a job held it. Only meaningful for boards in service.
+        const answeredPct = (b) => {
+          const c = b.checks || {};
+          const counted = (c.recent_total || 0) - (c.recent_busy || 0);
+          if (counted <= 0) return null;
+          return (Math.min(c.recent_ok || 0, counted) / counted * 100).toFixed(1);
+        };
+        const formatDay = (ts) => (ts ? String(ts).slice(0, 10) : "never");
+        // From a time in milliseconds, as the relay reports a Hub's last push.
+        const formatClock = (ms) => (ms > 1 ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "an unknown time");
+        const formatSeen = (ts) => (ts ? String(ts).slice(0, 16).replace("T", " ") + " UTC" : "never");
+
+        const boardKey = (hub, name) => (hub || '') + '/' + name;
         const filteredEvents = computed(() => {
           if (!hasActiveFilters.value) return events.value;
+          const visibleKeys = new Set(filteredBoards.value.map(b => boardKey(b.hub, b.name)));
           const visibleNames = new Set(filteredBoards.value.map(b => b.name));
-          return events.value.filter(ev => !ev.board_id || visibleNames.has(ev.board_id));
+          return events.value.filter(ev => {
+            if (!ev.board_id) return true;
+            if (ev.hub) return visibleKeys.has(boardKey(ev.hub, ev.board_id));
+            return visibleNames.has(ev.board_id);
+          });
         });
 
         const fetchRemoteRelay = async () => {
@@ -689,9 +903,14 @@
             const res = await fetch(`${REMOTE_API_URL}${sep}_t=${Date.now()}`, { cache: 'no-store' });
             if (res.ok) {
               const data = await res.json();
+              if (!data || data.status !== 'ok') {
+                sseConnected.value = false;
+                return;
+              }
               if (Array.isArray(data.boards)) {
                 boards.value = data.boards;
               }
+              hubs.value = Array.isArray(data.hubs) ? data.hubs : [];
               if (Array.isArray(data.events)) {
                 events.value = data.events;
               }
@@ -811,6 +1030,15 @@
           boards,
           events,
           filteredBoards,
+          boardGroups,
+          hubWarnings,
+          groupBy,
+          answeredPct,
+          isRecordOnly,
+          liveCount,
+          formatClock,
+          formatDay,
+          formatSeen,
           filteredEvents,
           sseConnected,
           refreshing,

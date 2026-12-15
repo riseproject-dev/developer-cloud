@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<!--
+  Tests for the cache relay (../Code.gs), run in a browser with stand-ins for
+  the Apps Script services. Open this file in a browser, or from hub/gas run:
+    python3 -m http.server 8000 --bind 127.0.0.1
+  and open http://127.0.0.1:8000/tests/relay_test.html
+  The last line of the page says how many tests passed.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>relay tests: running</title>
+</head>
+<body>
+<pre id="out"></pre>
+<script>
+  // --- Stand-ins for the Apps Script services -------------------------------
+  let nowMs = 1800000000000;
+  Date.now = () => nowMs;
+  let props = {};
+  const store = new Map();
+  const cacheCalls = { get: 0, getAll: 0, put: 0, putAll: 0 };
+  const byteLength = (text) => new TextEncoder().encode(text).length;
+  const cache = {
+    put(key, value, ttl) {
+      cacheCalls.put += 1;
+      this.store_(key, value, ttl);
+    },
+    putAll(values, ttl) {
+      cacheCalls.putAll += 1;
+      Object.keys(values).forEach((key) => this.store_(key, values[key], ttl));
+    },
+    store_(key, value, ttl) {
+      if (typeof value !== "string") throw new Error("Cache values must be strings");
+      if (key.length > 250) throw new Error("Argument too large: key");
+      if (byteLength(value) > 100 * 1024) throw new Error("Argument too large: value");
+      if (!(ttl > 0 && ttl <= 21600)) throw new Error("Bad expiration");
+      store.set(key, { value, expires: nowMs + ttl * 1000 });
+    },
+    read_(key) {
+      const entry = store.get(key);
+      return entry && entry.expires > nowMs ? entry.value : null;
+    },
+    get(key) {
+      cacheCalls.get += 1;
+      return this.read_(key);
+    },
+    getAll(keys) {
+      cacheCalls.getAll += 1;
+      const out = {};
+      keys.forEach((key) => {
+        const value = this.read_(key);
+        if (value !== null) out[key] = value;
+      });
+      return out;
+    },
+  };
+  const CacheService = { getScriptCache: () => cache };
+  const PropertiesService = {
+    getScriptProperties: () => ({
+      getProperties: () => Object.assign({}, props),
+      getProperty: (name) => (name in props ? props[name] : null),
+    }),
+  };
+  const ContentService = {
+    MimeType: { JSON: "JSON" },
+    createTextOutput: (text) => ({ text, setMimeType() { return this; } }),
+  };
+</script>
+<script src="../Code.gs"></script>
+<script>
+  // --- Helpers ---------------------------------------------------------------
+  const post = (payload) => JSON.parse(doPost({ postData: { contents: JSON.stringify(payload) } }).text);
+  const get = () => JSON.parse(doGet({}).text);
+  const reset = (properties) => {
+    store.clear();
+    props = properties;
+    nowMs = 1800000000000;
+  };
+  const board = (name, extra) => Object.assign({
+    name, short_name: name, status: "idle", acquired_by: null, tags: { board: "zhihe-a210" },
+    is_online: true, uptime_seconds: 100, kernel_version: "7.2.12",
+  }, extra || {});
+  const telemetry = (token, boards, more) => Object.assign({
+    type: "telemetry", token, coordinator: "test-site", site: "test-site", updated_at: nowMs, boards,
+    events: [{ id: 1, board_id: boards.length ? boards[0].name : null, event_type: "online", message: "Board came online",
+               created_at: "2026-12-15 10:00:00" }],
+  }, more || {});
+  const reservations = (token, map, more) => Object.assign({
+    type: "reservations", token, coordinator: "test-site", site: "test-site", updated_at: nowMs, reservations: map,
+  }, more || {});
+  const names = (state) => state.boards.map((b) => b.name);
+
+  const results = [];
+  const test = (name, fn) => {
+    try {
+      fn();
+      results.push("PASS  " + name);
+    } catch (err) {
+      results.push("FAIL  " + name + "\n      " + (err && err.message ? err.message : err));
+    }
+  };
+  const eq = (actual, expected, what) => {
+    const a = JSON.stringify(actual);
+    const b = JSON.stringify(expected);
+    if (a !== b) throw new Error((what || "value") + ": expected " + b + ", got " + a);
+  };
+  const ok = (cond, what) => {
+    if (!cond) throw new Error(what || "condition is false");
+  };
+
+  // --- A Hub that does not send a hub ID (today's Hub) --------------------------
+  test("a Hub without a hub ID works as before", () => {
+    reset({ PUSH_TOKEN: "old-token" });
+    eq(post(telemetry("old-token", [board("a210-board-01"), board("a210-board-02")])).status, "ok");
+    eq(post(reservations("old-token", {
+      "a210-board-02": { status: "acquired", acquired_by: "ci", tags: { pool: "a210-yocto" }, last_changed_at: "2026-12-15 10:01:00" },
+    })).status, "ok");
+    const state = get();
+    eq(state.status, "ok");
+    eq(names(state), ["a210-board-01", "a210-board-02"]);
+    eq([state.boards[1].status, state.boards[1].acquired_by, state.boards[1].tags], ["acquired", "ci", { pool: "a210-yocto" }]);
+    eq(state.boards[0].status, "idle");
+    eq(state.coordinator, "test-site");
+    eq(state.events.length, 1);
+    eq([state.telemetry_updated_at, state.reservations_updated_at], [nowMs, nowMs]);
+    eq(state.hubs.map((h) => [h.id, h.boards, h.stale, h.complete]), [["default", 2, false, true]]);
+  });
+
+  test("a wrong or missing token is refused and stores nothing", () => {
+    reset({ PUSH_TOKEN: "old-token" });
+    eq(post(telemetry("bad-token", [board("x")])).status, "unauthorized");
+    eq(post(telemetry(undefined, [board("x")])).status, "unauthorized");
+    eq(post(telemetry("", [board("x")])).status, "unauthorized");
+    eq(get().boards, []);
+    reset({});
+    eq(post(telemetry("anything", [board("x")])).status, "unauthorized", "no token configured at all");
+  });
+
+  test("reservations alone give minimal boards", () => {
+    reset({ PUSH_TOKEN: "old-token" });
+    post(reservations("old-token", { "a210-board-02": { status: "idle" }, "a210-board-01": { status: "offline" } }));
+    const state = get();
+    eq(state.boards.map((b) => [b.name, b.is_online, b.hub]), [["a210-board-01", false, "default"], ["a210-board-02", true, "default"]]);
+  });
+
+  test("an empty body and an unknown type are errors", () => {
+    reset({ PUSH_TOKEN: "old-token" });
+    eq(JSON.parse(doPost({}).text).status, "error");
+    eq(post({ type: "other", token: "old-token" }).status, "error");
+  });
+
+  // --- Upgrade from the previous version of the script ----------------------------
+  test("state stored by the previous version is still served until the Hub pushes again", () => {
+    reset({ PUSH_TOKEN: "old-token" });
+    cache.put("hub_telemetry", JSON.stringify({ coordinator: "127.0.0.1:20408", updated_at: nowMs - 5000,
+      boards: [board("a210-board-01"), board("a210-board-02")], events: [{ id: 7, message: "old" }] }), 21600);
+    cache.put("hub_reservations", JSON.stringify({ coordinator: "127.0.0.1:20408", updated_at: nowMs - 1000,
+      reservations: { "a210-board-01": { status: "acquired", acquired_by: "ci" } } }), 21600);
+    let state = get();
+    eq(names(state), ["a210-board-01", "a210-board-02"]);
+    eq(state.boards[0].status, "acquired");
+    eq(state.events[0].message, "old");
+    eq(state.hubs[0].stale, false);
+    // The first new push replaces it.
+    post(telemetry("old-token", [board("a210-board-03")]));
+    state = get();
+    eq(names(state), ["a210-board-03"]);
+  });
+
+  // --- More than one Hub ---------------------------------------------------------
+  const TWO = { PUSH_TOKEN: "office-token", LEGACY_HUB_ID: "osu-osl-office", PUSH_TOKEN_OSU_OSL_DATACENTER: "dc-token" };
+
+  test("two Hubs are stored apart and served together", () => {
+    reset(TWO);
+    eq(post(telemetry("office-token", [board("a210-board-01")], { area: "office" })).hub, "osu-osl-office");
+    eq(post(telemetry("dc-token", [board("a210-s1-b01"), board("a210-s1-b02")],
+      { hub: "osu-osl-datacenter", area: "datacenter", events: [{ id: 1, message: "dc event", created_at: "2026-12-15 11:00:00" }] })).hub,
+      "osu-osl-datacenter");
+    post(reservations("dc-token", { "a210-s1-b02": { status: "acquired", acquired_by: "ci" } }, { hub: "osu-osl-datacenter" }));
+    const state = get();
+    eq(state.boards.map((b) => [b.name, b.hub, b.status]), [
+      ["a210-board-01", "osu-osl-office", "idle"],
+      ["a210-s1-b01", "osu-osl-datacenter", "idle"],
+      ["a210-s1-b02", "osu-osl-datacenter", "acquired"],
+    ]);
+    eq(state.hubs.map((h) => [h.id, h.area, h.boards]), [["osu-osl-office", "office", 1], ["osu-osl-datacenter", "datacenter", 2]]);
+    // Newest event first; ids stay unique although both Hubs used id 1.
+    eq(state.events.map((ev) => [ev.id, ev.hub]), [["osu-osl-datacenter:1", "osu-osl-datacenter"], ["osu-osl-office:1", "osu-osl-office"]]);
+    // A second push from one Hub replaces only that Hub's boards.
+    post(telemetry("office-token", [], { area: "office" }));
+    eq(names(get()), ["a210-s1-b01", "a210-s1-b02"]);
+  });
+
+  test("a Hub cannot write another Hub's state", () => {
+    reset(TWO);
+    eq(post(telemetry("office-token", [board("x")], { hub: "osu-osl-datacenter" })).status, "unauthorized");
+    eq(post(telemetry("dc-token", [board("x")])).status, "unauthorized", "legacy slot with the other token");
+    eq(post(telemetry("dc-token", [board("x")], { hub: "osu-osl-office" })).status, "unauthorized");
+    eq(post(telemetry("dc-token", [board("x")], { hub: "no-such-hub" })).status, "unauthorized");
+    eq(post(telemetry("dc-token", [board("x")], { hub: "../bad id" })).status, "unauthorized");
+    eq(get().boards, []);
+  });
+
+  test("the legacy Hub can start sending its hub ID without showing up twice", () => {
+    reset(TWO);
+    post(telemetry("office-token", [board("a210-board-01")]));                       // old Hub program
+    post(telemetry("office-token", [board("a210-board-01")], { hub: "osu-osl-office" })); // new Hub program
+    post(telemetry("office-token", [board("a210-board-01")], { hub: "OSU_OSL_OFFICE" })); // same ID, other spelling
+    const state = get();
+    eq(names(state), ["a210-board-01"]);
+    eq(state.hubs.map((h) => h.id), ["osu-osl-office"]);
+  });
+
+  test("a Hub with its own token property accepts that token and the old one", () => {
+    reset({ PUSH_TOKEN: "old-token", LEGACY_HUB_ID: "osu-osl-office", PUSH_TOKEN_OSU_OSL_OFFICE: "new-token" });
+    eq(post(telemetry("old-token", [board("a")])).status, "ok");
+    eq(post(telemetry("new-token", [board("a")], { hub: "osu-osl-office" })).status, "ok");
+  });
+
+  test("a new Hub is accepted within five minutes of adding its property", () => {
+    reset({ PUSH_TOKEN: "old-token" });
+    get();
+    props = { PUSH_TOKEN: "old-token", PUSH_TOKEN_SITE2_LAB: "site2-token" };
+    eq(post(telemetry("site2-token", [board("b")], { hub: "site2-lab" })).status, "unauthorized", "still cached");
+    nowMs += 301 * 1000;
+    eq(post(telemetry("site2-token", [board("b")], { hub: "site2-lab" })).status, "ok");
+  });
+
+  // --- Size ----------------------------------------------------------------------------
+  test("100 boards of 1.2 KB are stored in chunks and all come back", () => {
+    reset(TWO);
+    const filler = "x".repeat(1100);
+    const many = [];
+    for (let i = 1; i <= 100; i++) many.push(board("a210-s" + Math.ceil(i / 10) + "-b" + String(((i - 1) % 10) + 1).padStart(2, "0"), { filler }));
+    ok(JSON.stringify(many).length > 100 * 1024, "the test payload must be larger than one cache value");
+    eq(post(telemetry("dc-token", many, { hub: "osu-osl-datacenter" })).boards, 100);
+    const chunkKeys = Array.from(store.keys()).filter((k) => /^tel:osu-osl-datacenter:\d+$/.test(k));
+    ok(chunkKeys.length >= 2, "expected more than one chunk, got " + chunkKeys.length);
+    chunkKeys.forEach((k) => ok(byteLength(store.get(k).value) <= 64 * 1024, k + " is too large"));
+    const state = get();
+    eq(state.boards.length, 100);
+    eq(names(state), many.map((b) => b.name));
+    eq(state.hubs[0].complete, true);
+    // Fewer boards next time: nothing of the longer list is left over.
+    post(telemetry("dc-token", many.slice(0, 3), { hub: "osu-osl-datacenter" }));
+    eq(get().boards.length, 3);
+  });
+
+  test("a lost chunk is reported, not fatal", () => {
+    reset(TWO);
+    const filler = "x".repeat(1100);
+    const many = [];
+    for (let i = 0; i < 100; i++) many.push(board("b" + i, { filler }));
+    post(telemetry("dc-token", many, { hub: "osu-osl-datacenter" }));
+    store.delete("tel:osu-osl-datacenter:1");
+    const state = get();
+    eq(state.status, "ok");
+    ok(state.boards.length > 0 && state.boards.length < 100, "expected a partial list");
+    eq(state.hubs[0].complete, false);
+  });
+
+  test("payloads that cannot be stored are refused with a message", () => {
+    reset(TWO);
+    eq(post(telemetry("dc-token", [board("huge", { filler: "x".repeat(70000) })], { hub: "osu-osl-datacenter" })).status, "error");
+    const tooMany = [];
+    for (let i = 0; i < 2500; i++) tooMany.push(board("b" + i, { filler: "x".repeat(1100) }));
+    eq(post(telemetry("dc-token", tooMany, { hub: "osu-osl-datacenter" })).message, "Telemetry payload too large");
+    const hugeMap = {};
+    for (let i = 0; i < 2000; i++) hugeMap["board-" + i] = { status: "idle", tags: { pool: "a210-userspace", board: "zhihe-a210" } };
+    eq(post(reservations("dc-token", hugeMap, { hub: "osu-osl-datacenter" })).message, "Reservations payload too large");
+    eq(get().boards, []);
+  });
+
+  test("many events are cut to the newest 50", () => {
+    reset(TWO);
+    const events = [];
+    for (let i = 200; i > 0; i--) events.push({ id: i, message: "event " + i, created_at: "2026-12-15 10:" + String(i % 60).padStart(2, "0") + ":00" });
+    post(telemetry("office-token", [board("a")], { events }));
+    eq(get().events.length, 50);
+  });
+
+  // --- A Hub that went quiet ---------------------------------------------------------------
+  test("a Hub that stops pushing is reported as stale, its boards stay", () => {
+    reset(TWO);
+    post(telemetry("office-token", [board("a210-board-01")]));
+    post(telemetry("dc-token", [board("a210-s1-b01")], { hub: "osu-osl-datacenter" }));
+    nowMs += 100 * 1000;
+    post(reservations("dc-token", {}, { hub: "osu-osl-datacenter" })); // the data center Hub is still alive
+    nowMs += 30 * 1000;
+    let state = get();
+    eq(state.hubs.map((h) => [h.id, h.stale]), [["osu-osl-office", true], ["osu-osl-datacenter", false]]);
+    eq(names(state), ["a210-board-01", "a210-s1-b01"]);
+    nowMs += 6 * 3600 * 1000; // past the cache lifetime: both are gone
+    state = get();
+    eq([state.boards, state.hubs], [[], []]);
+  });
+
+  test("the page request reads the cache a fixed number of times", () => {
+    reset(TWO);
+    post(telemetry("office-token", [board("a")]));
+    post(telemetry("dc-token", [board("b")], { hub: "osu-osl-datacenter" }));
+    const before = Object.assign({}, cacheCalls);
+    get();
+    eq([cacheCalls.get - before.get, cacheCalls.getAll - before.getAll], [1, 2]);
+  });
+
+  // --- Report ------------------------------------------------------------------------------------
+  const failed = results.filter((line) => line.indexOf("FAIL") === 0).length;
+  const summary = "RESULT: " + (results.length - failed) + " passed, " + failed + " failed";
+  document.getElementById("out").textContent = results.join("\n") + "\n\n" + summary;
+  document.title = "relay tests: " + summary;
+</script>
+</body>
+</html>
