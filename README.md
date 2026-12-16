@@ -25,7 +25,7 @@ The core mission of the **RISC-V Developer Cloud** is to **democratize access to
 * **Live Capabilities:**
   * Nightly Yocto (`riscv/meta-riscv`) U-Boot TFTP netboot CI and Android 17 `fastboot udp` flash and boot CI over Labgrid and GitHub Actions.
   * Live board status, Labgrid reservations, and telemetry on the public [Developer Cloud Hub](https://riseproject-dev.github.io/developer-cloud/hub/static/).
-  * Hardware-backed GitHub Actions runner pool integration (`riseproject-dev/riscv-runner`).
+  * Hardware-backed GitHub Actions runner pool integration via `riseproject-dev/riscv-runner` (pilot, one board).
 
 ---
 
