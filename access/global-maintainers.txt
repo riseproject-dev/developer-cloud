@@ -1,0 +1,7 @@
+# Global maintainers for the RISC-V Developer Cloud (GitHub handles).
+# Public SSH keys are fetched from https://github.com/<handle>.keys via access/fetch-keys.sh.
+# Keep handles sorted alphabetically (case-insensitive).
+bidahai
+brianredbeard
+luhenry
+Puneetha-Ramachandra

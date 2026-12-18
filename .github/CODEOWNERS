@@ -1,0 +1,4 @@
+# Require RISE global maintainer review for SSH access registry and ownership changes.
+# Keep handles sorted alphabetically (case-insensitive).
+/access/ @bidahai @brianredbeard @luhenry @Puneetha-Ramachandra
+/.github/CODEOWNERS @bidahai @brianredbeard @luhenry @Puneetha-Ramachandra
