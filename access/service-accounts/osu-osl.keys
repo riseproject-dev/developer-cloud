@@ -1,0 +1,4 @@
+# Non-human service account public SSH keys for OSU-OSL boards (e.g. rise-dashboard).
+# Emitted only with --boards or --board so these keys stay off infrastructure hosts.
+# Private keys must stay strictly local to the host where the service runs and
+# must never be committed to Git or copied off-host.

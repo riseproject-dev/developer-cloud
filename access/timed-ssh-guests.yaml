@@ -1,0 +1,21 @@
+# Time-limited guest SSH access grants. Each grant is approved by PR.
+#
+# ./access/fetch-keys.sh <site> --board <board> emits a guest's keys only while
+# the grant for that board is active (starts_at <= now < expires_at), fetched
+# from https://github.com/<github_username>.keys and stamped with an OpenSSH expiry-time.
+#
+# - Guest keys are never emitted without --board, so they stay out of base
+#   board OS images and off every other board.
+# - Times must be UTC in the form "YYYY-MM-DDTHH:MM:SSZ".
+# - Keep the flat layout below; fetch-keys.sh rejects anything else.
+# - Re-image the board once the grant expires.
+#
+# Example entry:
+#   - github_username: example-user
+#     site: example-site
+#     board: example-board-01
+#     starts_at: "2027-01-15T00:00:00Z"
+#     expires_at: "2027-01-22T00:00:00Z"
+#     approved_by: "@maintainer-handle"
+
+guests: []
