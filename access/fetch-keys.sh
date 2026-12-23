@@ -3,20 +3,25 @@
 #
 # Usage:
 #   ./access/fetch-keys.sh <site>
-#       Global maintainers, <site> operators and <site> service accounts.
-#       Use for infrastructure hosts and base board OS images at <site>.
+#       Global maintainers and <site> operators (humans only).
+#       Use for infrastructure hosts at <site>.
+#
+#   ./access/fetch-keys.sh <site> --boards
+#       The <site> keys above, plus <site> service accounts.
+#       Use for base board OS images at <site>.
 #
 #   ./access/fetch-keys.sh <site> --board <board>
-#       The <site> keys above, plus timed guests whose grant for <board> is
-#       active right now. Each guest key carries an OpenSSH expiry-time.
-#       Use only for the one board named in the grant, never for a base image.
+#       The <site> --boards keys above, plus timed guests whose grant for
+#       <board> is active right now. Each guest key carries an OpenSSH
+#       expiry-time. Use only for the named board, never for a base image.
 #
 #   ./access/fetch-keys.sh --global-only
 #       Global maintainers only.
 #
 # Nothing is printed unless every fetch and check succeeds, so a failed run
-# never leaves a partial key list. Write to a temporary file and move it into
-# place rather than redirecting straight into authorized_keys.
+# never leaves a partial key list. Write to a temporary file on the same
+# filesystem and move it into place rather than redirecting straight into
+# authorized_keys.
 
 set -euo pipefail
 export LC_ALL=C
@@ -31,7 +36,7 @@ BARE_KEY_RE="^(${KEY_TYPES}) [A-Za-z0-9+/]+={0,3}\$"
 COMMENTED_KEY_RE="^(${KEY_TYPES}) [A-Za-z0-9+/]+={0,3}( .*)?\$"
 
 usage() {
-  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -41,6 +46,7 @@ die() {
 
 SITE=""
 BOARD=""
+BOARDS=0
 GLOBAL_ONLY=0
 while (($#)); do
   case "$1" in
@@ -50,6 +56,9 @@ while (($#)); do
       ;;
     --global-only)
       GLOBAL_ONLY=1
+      ;;
+    --boards)
+      BOARDS=1
       ;;
     --board)
       [[ $# -ge 2 ]] || die "--board needs a board name"
@@ -68,11 +77,15 @@ while (($#)); do
 done
 
 if ((GLOBAL_ONLY)); then
-  [[ -z "$SITE" && -z "$BOARD" ]] || die "--global-only cannot be combined with a site or --board"
+  [[ -z "$SITE" && -z "$BOARD" && "$BOARDS" -eq 0 ]] ||
+    die "--global-only cannot be combined with a site, --boards, or --board"
 else
   [[ -n "$SITE" ]] || die "a site is required (or pass --global-only); see --help"
   [[ "$SITE" =~ $NAME_RE ]] || die "invalid site name '${SITE}'"
   [[ -f "${SCRIPT_DIR}/sites/${SITE}.txt" ]] || die "unknown site '${SITE}' (missing access/sites/${SITE}.txt)"
+  if ((BOARDS)) && [[ -n "$BOARD" ]]; then
+    die "--boards cannot be combined with --board"
+  fi
   if [[ -n "$BOARD" ]]; then
     [[ "$BOARD" =~ $NAME_RE ]] || die "invalid board name '${BOARD}'"
   fi
@@ -182,12 +195,24 @@ parse_guests() {
       k = substr($0, 1, i - 1)
       v = substr($0, i + 1)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-      gsub(/^"|"$/, "", v)
+      if ((v ~ /^".*"$/) || (v ~ /^\047.*\047$/)) v = substr(v, 2, length(v) - 2)
       if (k !~ /^(github_username|site|board|starts_at|expires_at|approved_by)$/) fail("unknown field \"" k "\"")
       f[k] = v
     }
     END { if (!bad) flush() }
   ' "$1"
+}
+
+# Returns 0 if a YYYY-MM-DDTHH:MM:SSZ timestamp is a valid UTC date and time.
+is_valid_utc_time() {
+  local ts="$1" parsed
+  if parsed="$(date -u -d "$ts" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"; then
+    [[ "$parsed" == "$ts" ]]
+  elif parsed="$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$ts" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"; then
+    [[ "$parsed" == "$ts" ]]
+  else
+    return 1
+  fi
 }
 
 # Appends guests whose grant for SITE and BOARD is active now.
@@ -201,6 +226,10 @@ append_active_guests() {
     [[ -z "$extra" && "$github" =~ $HANDLE_RE && "$site" =~ $NAME_RE &&
       "$board" =~ $NAME_RE && "$starts" =~ $TIME_RE && "$expires" =~ $TIME_RE ]] ||
       die "${file}: invalid guest entry for '${github}'"
+    [[ -f "${SCRIPT_DIR}/sites/${site}.txt" ]] ||
+      die "${file}: unknown site '${site}' for '${github}' (missing access/sites/${site}.txt)"
+    is_valid_utc_time "$starts" && is_valid_utc_time "$expires" ||
+      die "${file}: invalid UTC timestamp for '${github}'"
     [[ "$starts" < "$expires" ]] ||
       die "${file}: expires_at must be after starts_at for '${github}'"
     [[ "$site" == "$SITE" && "$board" == "$BOARD" ]] || continue
@@ -215,7 +244,9 @@ append_roster "${SCRIPT_DIR}/global-maintainers.txt"
 
 if [[ -n "$SITE" ]]; then
   append_roster "${SCRIPT_DIR}/sites/${SITE}.txt"
-  append_service_accounts "${SCRIPT_DIR}/service-accounts/${SITE}.keys"
+  if ((BOARDS)) || [[ -n "$BOARD" ]]; then
+    append_service_accounts "${SCRIPT_DIR}/service-accounts/${SITE}.keys"
+  fi
   if [[ -n "$BOARD" ]]; then
     append_active_guests "${SCRIPT_DIR}/timed-ssh-guests.yaml"
   fi
