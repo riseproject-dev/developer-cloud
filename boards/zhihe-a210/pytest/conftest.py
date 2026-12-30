@@ -10,6 +10,7 @@ import subprocess
 import sys
 import pytest
 from labgrid import Environment
+from labgrid.exceptions import NoResourceFoundError
 
 BOARD_DIR = Path(__file__).resolve().parent.parent
 if str(BOARD_DIR) not in sys.path:
@@ -392,6 +393,11 @@ def aosp_adb(aosp, request):
     require_adb = request.config.getoption("--require-adb")
     target = aosp.target
     adb_driver = target.get_driver("ZhiheADBDriver", activate=False)
+    if adb_driver.usb is not None:
+        try:
+            target.await_resources([adb_driver.usb], timeout=15.0)
+        except NoResourceFoundError:
+            pass
     if not adb_driver.usb_available:
         msg = (
             "USB-C ADB resource 'RemoteAndroidUSBFastboot' is not enumerated on the "
