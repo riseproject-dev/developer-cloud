@@ -1,0 +1,2 @@
+# Site-specific operators for Scaleway (GitHub handles, one per line).
+# Keep handles sorted alphabetically (case-insensitive).
