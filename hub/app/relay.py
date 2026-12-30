@@ -7,7 +7,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.config import LG_COORDINATOR, REMOTE_RELAYS
+from app.config import AREA, HUB_ID, REMOTE_RELAYS, SITE
+from app.inventory import public_acquired_by, public_board_view
 
 logger = logging.getLogger("hub.relay")
 
@@ -173,7 +174,7 @@ async def push_reservations(boards: List[Dict[str, Any]]):
     reservations = {
         b["name"]: {
             "status": b.get("status", "offline"),
-            "acquired_by": b.get("acquired_by"),
+            "acquired_by": public_acquired_by(b.get("acquired_by")),
             "tags": b.get("tags", {}),
             "last_changed_at": b.get("last_changed_at"),
         }
@@ -181,7 +182,10 @@ async def push_reservations(boards: List[Dict[str, Any]]):
     }
     payload = {
         "type": "reservations",
-        "coordinator": LG_COORDINATOR,
+        "hub": HUB_ID,
+        "site": SITE,
+        "area": AREA,
+        "coordinator": SITE,
         "updated_at": int(time.time() * 1000),
         "reservations": reservations,
     }
@@ -190,14 +194,19 @@ async def push_reservations(boards: List[Dict[str, Any]]):
 
 async def push_telemetry(boards: List[Dict[str, Any]], events: List[Dict[str, Any]]):
     """
-    Called every 30 seconds: pushes complete hardware telemetry and recent
-    activity events for all boards (~300 bytes/board).
+    Called every 30 seconds: pushes hardware telemetry and recent activity
+    events for all boards. Only the public fields of each board leave the
+    site (see inventory.PUBLIC_BOARD_FIELDS): no addresses, device paths,
+    resource matches or reservation tokens.
     """
     payload = {
         "type": "telemetry",
-        "coordinator": LG_COORDINATOR,
+        "hub": HUB_ID,
+        "site": SITE,
+        "area": AREA,
+        "coordinator": SITE,
         "updated_at": int(time.time() * 1000),
-        "boards": boards,
+        "boards": [public_board_view(b) for b in boards],
         "events": events,
     }
     await _push_payload_to_all(payload)

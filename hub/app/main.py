@@ -74,14 +74,20 @@ async def serve_index():
     with open("static/index.html", "r", encoding="utf-8") as f:
         return f.read()
 
+def _is_record_only(board: dict) -> bool:
+    """True for unlisted boards not on the watch list (manual checks only; never polled)."""
+    return board.get("listed") is False and not board.get("watched")
+
+
 @app.get("/api/v1/health")
 async def get_health():
     boards = get_all_boards_aggregated()
-    online_count = sum(1 for b in boards if b.get("is_online"))
+    live_boards = [b for b in boards if not _is_record_only(b)]
+    online_count = sum(1 for b in live_boards if b.get("is_online"))
     return {
         "status": "healthy",
         "coordinator": LG_COORDINATOR,
-        "total_boards": len(boards),
+        "total_boards": len(live_boards),
         "online_boards": online_count,
     }
 
@@ -132,7 +138,8 @@ async def sse_stream():
 
 @app.get("/metrics")
 async def prometheus_metrics():
-    boards = get_all_boards_aggregated()
+    boards = [b for b in get_all_boards_aggregated() if not _is_record_only(b)]
+    service_boards = [b for b in boards if b.get("stage", "service") == "service"]
     lines = [
         "# HELP board_online Online reachability via SSH, ADB, or serial console (1 = online, 0 = offline)",
         "# TYPE board_online gauge",
@@ -196,11 +203,16 @@ async def prometheus_metrics():
 
     # --- Linux Foundation (LFX) Telemetry Export Metrics ---
     # Aligned with LFX hardware availability schemas ahead of ATO conference (EFFORT-2026Q3-030)
+    # Gate availability gauges to stage="service" instead of adding a stage
+    # label so the existing LFX label schema stays unchanged and bring-up
+    # shelves or retired boards do not pull down unfiltered availability
+    # queries. Bring-up and retired boards remain in board_online and (with a
+    # stage label) in board_checks_total.
     lines.extend([
         "# HELP lfx_riscv_board_available Availability status of RISC-V physical boards (1=Ready, 0=Unavailable)",
         "# TYPE lfx_riscv_board_available gauge",
     ])
-    for b in boards:
+    for b in service_boards:
         is_ready = 1 if (b.get("is_online") and b.get("status") != "offline") else 0
         soc = b.get("soc", "unknown")
         loc = b.get("location", "osuosl-milne")
@@ -213,7 +225,7 @@ async def prometheus_metrics():
         "# HELP board_farm_node_ready Standard node availability status across testbed (1=Ready, 0=Unavailable)",
         "# TYPE board_farm_node_ready gauge",
     ])
-    for b in boards:
+    for b in service_boards:
         is_ready = 1 if (b.get("is_online") and b.get("status") != "offline") else 0
         soc = b.get("soc", "unknown")
         loc = b.get("location", "osuosl-milne")
@@ -237,8 +249,21 @@ async def prometheus_metrics():
         "# TYPE board_farm_temperature_celsius gauge",
     ])
     for b in boards:
-        temp = b.get("temperature_celsius", 42.0)
-        lines.append(f'board_farm_temperature_celsius{{board="{b["name"]}"}} {temp:.1f}')
+        # Only real readings: the Hub does not read a temperature sensor yet.
+        temp = b.get("temperature_celsius")
+        if temp is not None:
+            lines.append(f'board_farm_temperature_celsius{{board="{b["name"]}"}} {temp:.1f}')
+
+    lines.extend([
+        "# HELP board_checks_total Telemetry checks made per board (all time)",
+        "# TYPE board_checks_total counter",
+    ])
+    for b in boards:
+        c = b.get("checks") or {}
+        labels = f'board="{b["name"]}",site="{b.get("site", "")}",shelf="{b.get("shelf", "")}",stage="{b.get("stage", "")}"'
+        lines.append(f'board_checks_total{{{labels},result="ok"}} {c.get("ok", 0)}')
+        lines.append(f'board_checks_total{{{labels},result="busy"}} {c.get("busy", 0)}')
+        lines.append(f'board_checks_total{{{labels},result="down"}} {c.get("total", 0) - c.get("ok", 0) - c.get("busy", 0)}')
 
     lines.extend([
         "# HELP board_farm_job_duration_seconds Total cumulative duration of test execution jobs on board in seconds",

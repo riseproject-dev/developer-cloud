@@ -10,8 +10,8 @@ import termios
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.config import ADB_BIN, BOARD_DEFINITIONS, SERIAL_BAUD, SSH_KEY_PATH
-from app.db import get_place_and_online_state, upsert_telemetry
+from app.config import ADB_BIN, SERIAL_BAUD, SERIAL_PROBE_DISCOVERED, SSH_KEY_PATH
+from app.db import get_place_and_online_state, upsert_telemetry, get_poll_targets, record_check
 
 logger = logging.getLogger("hub.telemetry")
 
@@ -181,8 +181,10 @@ _PROBE_SHELL_SNIPPET = (
 )
 
 
-async def _poll_via_ssh(board_name: str, ip: str, is_k8s_worker: bool) -> Optional[Dict[str, Any]]:
-    if not await check_port_open(ip, 22, timeout=1.5):
+async def _poll_via_ssh(
+    board_name: str, ip: str, is_k8s_worker: bool, check_port: bool = True
+) -> Optional[Dict[str, Any]]:
+    if check_port and not await check_port_open(ip, 22, timeout=1.5):
         return None
 
     remote_cmd = (
@@ -202,6 +204,7 @@ async def _poll_via_ssh(board_name: str, ip: str, is_k8s_worker: bool) -> Option
     ssh_args = [
         "ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=3",
         "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+        "-o", "BatchMode=yes",  # never wait for a password or passphrase prompt
     ]
     if SSH_KEY_PATH and os.path.exists(SSH_KEY_PATH):
         ssh_args.extend(["-i", SSH_KEY_PATH])
@@ -212,7 +215,19 @@ async def _poll_via_ssh(board_name: str, ip: str, is_k8s_worker: bool) -> Option
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=4.0)
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=4.0)
+    except BaseException:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await proc.wait()
+            except Exception:
+                pass
+        raise
     if proc.returncode != 0 and not stdout:
         return None
 
@@ -491,24 +506,49 @@ def _probe_serial_console_sync(serial_port: str) -> Tuple[str, Optional[Dict[str
 
 
 async def poll_board_telemetry(board_name: str, defn: Dict[str, Any]):
-    ip = defn["ip"]
+    """Polls one board and counts the result as one check (ok, busy or down)."""
+    if not defn.get("ip") and not defn.get("serial_port"):
+        # Labgrid lists the place but gives no way to reach it yet: nothing to count.
+        return
+    outcome = await _poll_board(board_name, defn)
+    if outcome is None:
+        return
+    if outcome != "ok":
+        place_status, _ = get_place_and_online_state(board_name)
+        if outcome == "kept" or place_status == "acquired":
+            # No answer while a user or CI job holds the board (or its console):
+            # the board is in use, not down.
+            outcome = "busy"
+        else:
+            outcome = "down"
+    try:
+        record_check(board_name, outcome)
+    except Exception as e:
+        logger.debug(f"Could not record check for {board_name}: {e}")
+
+
+async def _poll_board(board_name: str, defn: Dict[str, Any]) -> Optional[str]:
+    """Returns "ok" (answered), "kept" (not probed, prior state kept), "offline", or None on error."""
+    ip = defn.get("ip", "")
     serial_port = defn.get("serial_port", "")
+    if defn.get("discovered") and not SERIAL_PROBE_DISCOVERED:
+        serial_port = ""
     adb_serial = defn.get("adb_serial")
     is_k8s_worker = defn.get("k8s_worker", False)
 
     try:
         # 1. Primary path: SSH over Ethernet (standard Debian / Yocto boards)
-        ssh_res = await _poll_via_ssh(board_name, ip, is_k8s_worker)
+        ssh_res = await _poll_via_ssh(board_name, ip, is_k8s_worker) if ip else None
         if ssh_res:
             upsert_telemetry(board_id=board_name, **ssh_res)
-            return
+            return "ok"
 
         # 2. Secondary path: ADB over USB or TCP :5555 (Android boards with ADB transport)
         adb_res = await _poll_via_adb(ip, adb_serial)
         if adb_res:
             adb_res["k8s_status"] = {"worker": is_k8s_worker}
             upsert_telemetry(board_id=board_name, **adb_res)
-            return
+            return "ok"
 
         # 3. Fallback path: Non-intrusive UART probe (Android / Linux boards without Ethernet SSH)
         if serial_port:
@@ -517,7 +557,7 @@ async def poll_board_telemetry(board_name: str, defn: Dict[str, Any]):
                 # Never touch the UART while a user or CI job holds the Labgrid place
                 if prev_online:
                     logger.debug(f"Skipping serial probe for acquired board {board_name}; keeping cached online state.")
-                    return
+                    return "kept"
 
             async with _get_serial_lock(serial_port):
                 state, serial_res = await asyncio.to_thread(_probe_serial_console_sync, serial_port)
@@ -525,11 +565,11 @@ async def poll_board_telemetry(board_name: str, defn: Dict[str, Any]):
                     # Interactive user (e.g. `tio`) holds the console open; preserve prior online state
                     if prev_online:
                         logger.debug(f"Serial port {serial_port} is busy; keeping cached online state for {board_name}.")
-                        return
+                        return "kept"
                 elif state == "online" and serial_res:
                     serial_res["k8s_status"] = {"worker": is_k8s_worker}
                     upsert_telemetry(board_id=board_name, **serial_res)
-                    return
+                    return "ok"
 
         # All paths unreachable -> mark offline
         upsert_telemetry(
@@ -545,14 +585,36 @@ async def poll_board_telemetry(board_name: str, defn: Dict[str, Any]):
             k8s_status={"worker": is_k8s_worker, "status": "offline"},
             os_info={},
         )
+        return "offline"
 
     except Exception as e:
         logger.debug(f"Error collecting telemetry for {board_name} ({ip}): {e}")
+        return None
+
+
+async def check_board_once(board_name: str, host: str) -> Dict[str, Any]:
+    """One manual check of one board over SSH, for `hub.py check`.
+
+    Uses the SSH key of whoever runs the command. Returns {"passed", "detail", "data"};
+    it does not touch the Hub's live readings.
+    """
+    try:
+        if not await check_port_open(host, 22, timeout=3.0):
+            return {"passed": False, "detail": "no answer on the SSH port", "data": None}
+        data = await _poll_via_ssh(board_name, host, False, check_port=False)
+    except asyncio.TimeoutError:
+        return {"passed": False, "detail": "SSH login timed out", "data": None}
+    except Exception as e:
+        return {"passed": False, "detail": f"check error: {type(e).__name__}", "data": None}
+    if not data:
+        return {"passed": False, "detail": "SSH login refused", "data": None}
+    kernel = data.get("kernel") or "unknown"
+    return {"passed": True, "detail": f"kernel {kernel}", "data": data}
 
 
 async def run_telemetry_loop():
     """Polls all cluster boards concurrently."""
     tasks = []
-    for name, defn in BOARD_DEFINITIONS.items():
+    for name, defn in get_poll_targets().items():
         tasks.append(poll_board_telemetry(name, defn))
     await asyncio.gather(*tasks, return_exceptions=True)
